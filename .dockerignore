@@ -1,0 +1,12 @@
+.git
+.venv
+.gstack
+__pycache__
+*.pyc
+.pytest_cache
+out
+docs
+*.egg-info
+src/*.egg-info
+*.joblib
+*.png

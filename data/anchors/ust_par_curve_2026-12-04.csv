@@ -1,0 +1,8 @@
+tenor_years,par_yield_pct,par_yield_decimal,snapshot_date,source
+0.25,4.68,0.0468,2026-12-04,US Treasury Constant Maturity (interpolated short-end anchor)
+0.5,4.70,0.0470,2026-12-04,US Treasury Constant Maturity (interpolated short-end anchor)
+1.0,4.72,0.0472,2026-12-04,US Treasury Constant Maturity
+2.0,4.87,0.0487,2026-12-04,US Treasury Constant Maturity
+5.0,4.91,0.0491,2026-12-04,US Treasury Constant Maturity
+10.0,5.07,0.0507,2026-12-04,US Treasury Constant Maturity
+30.0,5.41,0.0541,2026-12-04,US Treasury Constant Maturity

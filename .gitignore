@@ -1,0 +1,14 @@
+# Python & uv
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+dist/
+build/
+
+# Outputs & local scratch
+out/
+.gstack/
+*.joblib
+*.png
