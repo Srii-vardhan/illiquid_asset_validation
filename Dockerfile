@@ -1,4 +1,4 @@
-FROM python:3.11-slim
+FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -7,11 +7,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Create non-root user and writable output/cache directories
+# Create non-root user and owner-writable output/cache directories
 RUN useradd --create-home --shell /bin/bash appuser \
     && mkdir -p /out /tmp/matplotlib \
     && chown -R appuser:appuser /out /tmp/matplotlib \
-    && chmod 1777 /out
+    && chmod 0755 /out /tmp/matplotlib
 
 # Install strictly hash-pinned dependencies (including setuptools for --no-build-isolation)
 COPY requirements.txt /app/requirements.txt

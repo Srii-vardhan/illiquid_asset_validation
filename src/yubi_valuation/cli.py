@@ -31,12 +31,17 @@ class JsonArgumentParser(argparse.ArgumentParser):
 
 
 def _project_root() -> Path:
-    """Resolve repository root containing data/anchors/ cleanly."""
+    """Resolve repository root containing data/anchors/ cleanly (fail-closed if env var invalid)."""
     env_dir = os.environ.get("YUBI_PROJECT_ROOT")
     if env_dir:
         p = Path(env_dir).resolve()
         if (p / "data" / "anchors").is_dir():
             return p
+        raise ValuationError(
+            what=f"YUBI_PROJECT_ROOT does not contain data/anchors/: {p}",
+            fix="Set YUBI_PROJECT_ROOT to a valid repository root containing data/anchors/, or unset it.",
+            context={"YUBI_PROJECT_ROOT": str(p)},
+        )
     candidate = Path(__file__).resolve().parents[2]
     if (candidate / "data" / "anchors").is_dir():
         return candidate
@@ -131,9 +136,8 @@ def _resolve_output_dir(output_dir: str) -> Path:
         )
     try:
         out_path.mkdir(parents=True, exist_ok=True)
-        probe = out_path / ".write_probe"
-        probe.write_text("ok", encoding="utf-8")
-        probe.unlink()
+        with tempfile.NamedTemporaryFile(mode="w", dir=out_path, prefix=".probe_", delete=True, encoding="utf-8") as handle:
+            handle.write("ok")
     except PermissionError as exc:
         raise ValuationError(
             what=f"Output directory is not writable: {out_path}",
@@ -241,7 +245,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
         "seed": args.seed,
         "output_dir": str(out_dir),
     }
-    (out_dir / "run_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    summary_path = out_dir / "run_summary.json"
+    if summary_path.is_symlink():
+        raise ValuationError(
+            what=f"Refusing to write run_summary.json through symlink: {summary_path}",
+            fix="Remove the symlink at run_summary.json and retry.",
+        )
+    summary_path.write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     _emit_stdout(summary)
     return 0
 
@@ -277,11 +287,10 @@ def _cmd_self_check() -> int:
             fix="Run `self-check` from the repository root or container `/app` directory.",
             context={"tests_dir": str(tests_dir)},
         )
-    cache_dir = Path(tempfile.gettempdir()) / "yubi_pytest_cache"
     orig_stdout = sys.stdout
     try:
         sys.stdout = sys.stderr
-        rc = pytest.main(["-o", f"cache_dir={cache_dir}", str(tests_dir)])
+        rc = pytest.main(["-p", "no:cacheprovider", str(tests_dir)])
     finally:
         sys.stdout = orig_stdout
 
@@ -304,7 +313,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         _emit_stderr_error(err, debug=debug_hint)
         return err.exit_code
     except SystemExit as exc:
-        return int(exc.code) if isinstance(exc.code, int) else 0
+        if exc.code is None:
+            return 0
+        if isinstance(exc.code, int) and not isinstance(exc.code, bool):
+            return exc.code
+        return 1
 
     debug = bool(getattr(args, "debug", False))
     try:

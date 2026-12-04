@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import numbers
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -22,12 +23,58 @@ ERROR_DOC_ANCHOR = "README.md"
 MAX_MATURITY_YEARS = 100.0
 MAX_COUPON_RATE = 1.0
 MAX_FACE_VALUE = 1e9
+MAX_STRING_LEN = 128
+MAX_DAYS_SINCE_LAST_TRADE = 36500.0
+MAX_ISSUE_SIZE_MM = 1_000_000.0
+MAX_BID_ASK_BPS = 10_000.0
+MIN_BENCHMARK_YIELD = -0.10
+MAX_BENCHMARK_YIELD = 1.50
 SUPPORTED_FREQUENCIES = (1, 2, 4, 12)
+CANONICAL_RATING_ALIASES: dict[str, str] = {
+    "AAA": "AAA",
+    "AA+": "AA",
+    "AA": "AA",
+    "AA-": "AA",
+    "A+": "A",
+    "A": "A",
+    "A-": "A",
+    "BBB+": "BBB",
+    "BBB": "BBB",
+    "BBB-": "BBB",
+    "BB+": "BB",
+    "BB": "BB",
+    "BB-": "BB",
+    "B+": "B",
+    "B": "B",
+    "B-": "B",
+}
+
+
+def is_real_number(value: Any) -> bool:
+    """True for real numeric scalars (including NumPy floats/ints), excluding booleans."""
+    return isinstance(value, numbers.Real) and not isinstance(value, bool) and type(value).__name__ != "bool_"
+
+
+def is_integral_number(value: Any) -> bool:
+    """True for integer scalars (including NumPy integers), excluding booleans."""
+    return isinstance(value, numbers.Integral) and not isinstance(value, bool) and type(value).__name__ != "bool_"
+
+
+def has_control_chars(text: str) -> bool:
+    """True if string contains ASCII control characters (including NUL, CR, LF, ESC)."""
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
+
+
+def sanitize_csv_cell(value: str) -> str:
+    """Neutralize spreadsheet formula prefixes when emitting CSV cells."""
+    if value and value[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
 
 
 def _sanitize_json_value(value: Any) -> Any:
     """Convert non-finite floats so stderr/stdout JSON strictly conforms to RFC 8259."""
-    if isinstance(value, float) and not math.isfinite(value):
+    if is_real_number(value) and not math.isfinite(float(value)):
         return str(value)
     if isinstance(value, dict):
         return {str(k): _sanitize_json_value(v) for k, v in value.items()}
@@ -37,7 +84,7 @@ def _sanitize_json_value(value: Any) -> Any:
 
 
 def _require_finite_float(name: str, value: Any, bond_id: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if not is_real_number(value):
         raise SchemaValidationError(
             what=f"Invalid non-numeric type for '{name}' on bond '{bond_id}': {type(value).__name__}.",
             fix=f"Provide a finite numeric value for '{name}'.",
@@ -128,10 +175,33 @@ class BondTerms:
     face_value: float = 100.0
 
     def __post_init__(self) -> None:
-        if not isinstance(self.bond_id, str) or not self.bond_id.strip():
+        if (
+            not isinstance(self.bond_id, str)
+            or not self.bond_id.strip()
+            or len(self.bond_id) > MAX_STRING_LEN
+            or has_control_chars(self.bond_id)
+        ):
             raise SchemaValidationError(
-                what="bond_id must be a non-empty string.",
-                fix="Provide a non-empty string identifier for bond_id.",
+                what=f"Invalid bond_id (empty, > {MAX_STRING_LEN} chars, or control chars).",
+                fix=f"Provide a clean non-empty string identifier <= {MAX_STRING_LEN} characters for bond_id.",
+            )
+        if not isinstance(self.rating, str) or self.rating.strip().upper() not in CANONICAL_RATING_ALIASES:
+            raise SchemaValidationError(
+                what=f"Unsupported or unknown credit rating '{self.rating}' on bond '{self.bond_id}'.",
+                fix="Use rating in AAA, AA(+/-), A(+/-), BBB(+/-), BB(+/-), B(+/-).",
+                context={"bond_id": self.bond_id, "rating": str(self.rating)},
+            )
+        if (
+            not isinstance(self.sector, str)
+            or not self.sector.strip()
+            or len(self.sector) > MAX_STRING_LEN
+            or has_control_chars(self.sector)
+            or self.sector.lstrip()[0] in ("=", "+", "@")
+        ):
+            raise SchemaValidationError(
+                what=f"Invalid sector on bond '{self.bond_id}'.",
+                fix=f"Provide a clean non-empty sector string <= {MAX_STRING_LEN} characters.",
+                context={"bond_id": self.bond_id},
             )
         if not isinstance(self.coupon_type, str) or not self.coupon_type.strip():
             raise SchemaValidationError(
@@ -156,7 +226,7 @@ class BondTerms:
                     "is_distressed": self.is_distressed,
                 },
             )
-        if isinstance(self.frequency, bool) or not isinstance(self.frequency, int) or self.frequency not in SUPPORTED_FREQUENCIES:
+        if not is_integral_number(self.frequency) or int(self.frequency) not in SUPPORTED_FREQUENCIES:
             raise SchemaValidationError(
                 what=f"Invalid frequency={self.frequency!r} on bond '{self.bond_id}'.",
                 fix=f"Provide integer coupon frequency in {SUPPORTED_FREQUENCIES}.",
@@ -174,18 +244,19 @@ class BondTerms:
         if (
             not (0.0 <= c <= MAX_COUPON_RATE)
             or not (0.0 < t <= MAX_MATURITY_YEARS)
-            or d < 0.0
-            or s <= 0.0
-            or ba < 0.0
-            or not (-0.10 <= by <= 2.0)
+            or not (0.0 <= d <= MAX_DAYS_SINCE_LAST_TRADE)
+            or not (0.0 < s <= MAX_ISSUE_SIZE_MM)
+            or not (0.0 <= ba <= MAX_BID_ASK_BPS)
+            or not (MIN_BENCHMARK_YIELD <= by <= MAX_BENCHMARK_YIELD)
             or not (0.0 < fv <= MAX_FACE_VALUE)
         ):
             raise SchemaValidationError(
                 what=f"Out-of-domain bond terms on '{self.bond_id}'.",
                 fix=(
                     f"Ensure 0 <= coupon_rate <= {MAX_COUPON_RATE}, 0 < maturity_years <= {MAX_MATURITY_YEARS}, "
-                    "days_since_last_trade >= 0, issue_size_mm > 0, bid_ask_proxy >= 0, "
-                    f"-0.10 <= benchmark_yield <= 2.0, and 0 < face_value <= {MAX_FACE_VALUE:g}."
+                    f"0 <= days_since_last_trade <= {MAX_DAYS_SINCE_LAST_TRADE:g}, 0 < issue_size_mm <= {MAX_ISSUE_SIZE_MM:g}, "
+                    f"0 <= bid_ask_proxy <= {MAX_BID_ASK_BPS:g}, {MIN_BENCHMARK_YIELD} <= benchmark_yield <= {MAX_BENCHMARK_YIELD}, "
+                    f"and 0 < face_value <= {MAX_FACE_VALUE:g}."
                 ),
                 context={"bond_id": self.bond_id},
             )
@@ -206,6 +277,13 @@ class FeatureFrame:
                 what="FeatureFrame row count mismatch across bond_ids, rows, and mondrian_buckets.",
                 fix="Construct FeatureFrame with equal-length sequences.",
             )
+        expected_w = len(self.feature_names)
+        for i, row in enumerate(self.rows):
+            if len(row) != expected_w or not all(is_real_number(v) and math.isfinite(float(v)) for v in row):
+                raise ValuationError(
+                    what=f"FeatureFrame row {i} has invalid width or non-finite values.",
+                    fix="Ensure every FeatureFrame row matches feature_names width with finite floats.",
+                )
 
 
 @dataclass(frozen=True)
@@ -218,7 +296,7 @@ class SpreadPrediction:
 
     def __post_init__(self) -> None:
         vals = (self.q_lower_bps, self.q_point_bps, self.q_upper_bps)
-        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in vals):
+        if not all(is_real_number(v) and math.isfinite(float(v)) for v in vals):
             raise SchemaValidationError(
                 what="Non-finite spread prediction values.",
                 fix="Ensure q_lower_bps, q_point_bps, and q_upper_bps are finite floats.",
@@ -243,7 +321,7 @@ class CalibratedSpreadInterval:
 
     def __post_init__(self) -> None:
         vals = (self.spread_lower_bps, self.spread_estimate_bps, self.spread_upper_bps)
-        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in vals):
+        if not all(is_real_number(v) and math.isfinite(float(v)) for v in vals):
             raise SchemaValidationError(
                 what="Non-finite calibrated spread interval values.",
                 fix="Ensure spread bounds and estimate are finite floats.",
@@ -280,13 +358,13 @@ class PriceInterval:
             self.modified_duration,
             self.alpha,
         )
-        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in vals):
+        if not all(is_real_number(v) and math.isfinite(float(v)) for v in vals):
             raise SchemaValidationError(
                 what=f"Non-finite price interval field for '{self.bond_id}'.",
                 fix="Ensure all price, duration, and alpha fields are finite floats.",
                 context={"bond_id": self.bond_id},
             )
-        if not (0.0 < self.alpha < 1.0):
+        if not (0.0 < float(self.alpha) < 1.0):
             raise SchemaValidationError(
                 what=f"Invalid alpha={self.alpha} in PriceInterval for '{self.bond_id}'.",
                 fix="Provide alpha strictly in (0, 1).",
@@ -316,3 +394,20 @@ class EvaluationConfig:
     require_bucket_calibration: bool = False
     debug: bool = False
     extra: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not is_real_number(self.alpha) or not math.isfinite(float(self.alpha)) or not (0.01 <= float(self.alpha) <= 0.50):
+            raise SchemaValidationError(
+                what=f"Invalid alpha={self.alpha!r} in EvaluationConfig.",
+                fix="Provide finite alpha in [0.01, 0.50].",
+            )
+        if not is_integral_number(self.min_bucket_size) or int(self.min_bucket_size) < 1:
+            raise SchemaValidationError(
+                what=f"Invalid min_bucket_size={self.min_bucket_size!r} in EvaluationConfig.",
+                fix="Provide integer min_bucket_size >= 1.",
+            )
+        if not is_integral_number(self.seed) or not (0 <= int(self.seed) < 2**32):
+            raise SchemaValidationError(
+                what=f"Invalid seed={self.seed!r} in EvaluationConfig.",
+                fix="Provide integer seed in [0, 2^32).",
+            )

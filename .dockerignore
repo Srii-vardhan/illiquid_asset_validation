@@ -6,7 +6,17 @@ __pycache__
 .pytest_cache
 out
 docs
+audit
+data/*
+!data/anchors/
+*.csv
+!data/anchors/*.csv
+.env*
+*.pem
+*.key
 *.egg-info
 src/*.egg-info
 *.joblib
 *.png
+uv.lock
+Makefile

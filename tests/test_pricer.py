@@ -110,7 +110,7 @@ def test_fractional_maturity_clean_dirty_accrued_identity() -> None:
 
 
 def test_price_yield_strict_monotonicity_invariant() -> None:
-    """Increasing yield strictly decreases clean and dirty bond price across maturities."""
+    """Increasing yield strictly decreases clean and dirty bond price across maturities, including |r|<=1e-5."""
     yields = np.linspace(0.01, 0.25, 25)
     for mat in [0.25, 1.0, 4.75, 10.0, 30.0]:
         batch = price_bullet_bonds_batch(
@@ -120,6 +120,18 @@ def test_price_yield_strict_monotonicity_invariant() -> None:
         )
         assert np.all(np.diff(batch.dirty_price) < 0.0)
         assert np.all(np.diff(batch.clean_price) < 0.0)
+
+    # Regression for F9: N=1200 crossing r = -1e-5 must stay strictly monotone & match explicit sum
+    fine_y = np.array([-1.5e-4, -1.20001e-4, -1.19999e-4, 0.0, 1.19999e-4, 1.20001e-4])
+    long_batch = price_bullet_bonds_batch(
+        np.full_like(fine_y, 1.0),
+        np.full_like(fine_y, 100.0),
+        fine_y,
+        frequency=12,
+    )
+    assert np.all(np.diff(long_batch.clean_price) < 0.0)
+    ref_clean, _ = _naive_dcf_reference(1.0, 100.0, -1.20001e-4, freq=12)
+    assert long_batch.clean_price[1] == pytest.approx(ref_clean, rel=1e-11)
 
 
 def test_modified_duration_matches_central_finite_difference() -> None:

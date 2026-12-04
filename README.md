@@ -44,16 +44,16 @@ uv run yubi-val self-check
 
 ## `--eval-csv` Schema Contract (`schema_version=1.0.0`)
 
-Required columns (no `NA` coercion; `keep_default_na=False`):
-- `bond_id` (string)
-- `coupon_rate` (decimal, e.g. `0.055` for 5.5%, `>= 0`)
-- `maturity_years` (float `> 0`)
-- `rating` (`AAA`, `AA`, `A`, `BBB`, `BB`, `B`)
-- `sector` (string)
+Required exact 12-column schema (streaming UTF-8 / UTF-8-BOM parser, NUL-byte safe, unexpected extra columns rejected fail-closed; assumes semiannual `frequency=2` and `face_value=100.0`):
+- `bond_id` (unique non-empty string `<= 128` chars)
+- `coupon_rate` (decimal, e.g. `0.055` for 5.5%, `0 <= coupon_rate <= 1.0`)
+- `maturity_years` (float `0 < maturity_years <= 100.0`)
+- `rating` (`AAA`, `AA(+/-)`, `A(+/-)`, `BBB(+/-)`, `BB(+/-)`, `B(+/-)` — notches canonicalized to base tier)
+- `sector` (non-empty string `<= 128` chars)
 - `days_since_last_trade` (float `>= 0`)
 - `issue_size_mm` (float `> 0`)
 - `bid_ask_proxy` (bps, float `>= 0`)
-- `benchmark_yield` (decimal, e.g. `0.049`, `1 + (benchmark_yield + spread)/2 > 1e-6`)
+- `benchmark_yield` (decimal, `-0.10 <= benchmark_yield <= 1.50`; combined yield satisfies `[-0.10, 2.00]` and `1 + annual_yield/freq > 0.5`)
 - `coupon_type` (must be `"fixed"`; non-fixed fails closed)
 - `is_callable` (must be `"false"`; `"true"` fails closed)
 - `is_distressed` (must be `"false"`; `"true"` fails closed)

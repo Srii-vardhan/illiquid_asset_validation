@@ -19,6 +19,8 @@ from yubi_valuation.contracts import (
     SchemaValidationError,
     UnsupportedInstrumentError,
     ValuationError,
+    is_integral_number,
+    is_real_number,
 )
 
 MIN_ANNUAL_YIELD = -0.10
@@ -79,19 +81,20 @@ def _coerce_1d_frequency(
     frequency: Sequence[int] | np.ndarray | int,
     n_rows: int,
 ) -> np.ndarray:
-    if isinstance(frequency, bool):
+    if isinstance(frequency, bool) or type(frequency).__name__ == "bool_":
         raise SchemaValidationError(
             what="Boolean frequency is not permitted.",
             fix=f"Provide integer coupon frequency in {SUPPORTED_FREQUENCIES}.",
         )
-    if isinstance(frequency, int):
-        if frequency not in SUPPORTED_FREQUENCIES:
+    if is_integral_number(frequency):
+        freq_i = int(frequency)
+        if freq_i not in SUPPORTED_FREQUENCIES:
             raise SchemaValidationError(
-                what=f"Unsupported coupon frequency={frequency}.",
+                what=f"Unsupported coupon frequency={freq_i}.",
                 fix=f"Provide integer coupon frequency in {SUPPORTED_FREQUENCIES}.",
-                context={"frequency": frequency},
+                context={"frequency": freq_i},
             )
-        return np.full(n_rows, float(frequency), dtype=np.float64)
+        return np.full(n_rows, float(freq_i), dtype=np.float64)
 
     arr = _coerce_1d_float("frequency", frequency)
     if arr.shape != (n_rows,):
@@ -117,12 +120,12 @@ def _coerce_1d_frequency(
 
 
 def _coerce_1d_face(face_value: Sequence[float] | np.ndarray | float, n_rows: int) -> np.ndarray:
-    if isinstance(face_value, bool):
+    if isinstance(face_value, bool) or type(face_value).__name__ == "bool_":
         raise SchemaValidationError(
             what="Boolean face_value is not permitted.",
             fix="Provide positive numeric face_value (default: 100.0).",
         )
-    if isinstance(face_value, (int, float)):
+    if is_real_number(face_value):
         fv = float(face_value)
         if not math.isfinite(fv) or not (0.0 < fv <= MAX_FACE_VALUE):
             raise SchemaValidationError(
@@ -228,33 +231,35 @@ def price_bullet_bonds_batch(
     periodic_coupon = (c_rate * face) / freq
     r = yld / freq
     one_plus_r = 1.0 + r
-    a = 1.0 / one_plus_r
-    a_w = np.power(one_plus_r, -w)
-    a_n = np.power(one_plus_r, -n_periods)
-    a_final = np.power(one_plus_r, -(w + n_periods - 1.0))
+    u = np.log1p(r)
+    a_w = np.exp(-w * u)
+    a_n = np.exp(-n_periods * u)
+    a_final = np.exp(-(w + n_periods - 1.0) * u)
 
-    # Geometric series S0 = sum_{k=0}^{N-1} a^k and S1 = sum_{k=0}^{N-1} k * a^k.
-    # For |r| <= 1e-5 use exact low-order Taylor series to prevent 0/0 cancellation.
-    small_r = np.abs(r) <= 1e-5
-    safe_r = np.where(small_r, 1.0, r)
-    one_minus_a = safe_r / (1.0 + safe_r)  # 1 - a = r / (1 + r)
+    # Smooth log1p/expm1 closed form for S0 = sum_{k=0}^{N-1} (1+r)^(-k) across all r != 0
+    zero_r = r == 0.0
+    safe_r = np.where(zero_r, 1.0, r)
+    safe_u = np.where(zero_r, 1.0, u)
+    one_minus_a = safe_r / (1.0 + safe_r)
     a_safe = 1.0 / (1.0 + safe_r)
+    s0 = np.where(zero_r, n_periods, -np.expm1(-n_periods * safe_u) / one_minus_a)
 
-    s0_geom = (1.0 - a_n) / one_minus_a
-    s0_taylor = (
-        n_periods
-        - 0.5 * n_periods * (n_periods - 1.0) * r
-        + (n_periods * (n_periods - 1.0) * (2.0 * n_periods - 1.0) / 6.0) * (r * r)
-    )
-    s0 = np.where(small_r, s0_taylor, s0_geom)
+    # For S1 = sum_{k=0}^{N-1} k*(1+r)^(-k), use 4-term Taylor only when |N*r| <= 1e-3
+    small_nr = np.abs(n_periods * r) <= 1e-3
+    s1_geom = (a_safe * s0 - n_periods * a_n) / one_minus_a
 
-    s1_geom = (a_safe - n_periods * a_n + (n_periods - 1.0) * a_n * a_safe) / (one_minus_a * one_minus_a)
-    # At r -> 0: sum_{k=0}^{N-1} k * (1 - k*r + k(k+1)/2 * r^2)
-    sum_k = 0.5 * (n_periods - 1.0) * n_periods
-    sum_k2 = (n_periods - 1.0) * n_periods * (2.0 * n_periods - 1.0) / 6.0
+    nm1 = n_periods - 1.0
+    sum_k = 0.5 * nm1 * n_periods
+    sum_k2 = nm1 * n_periods * (2.0 * n_periods - 1.0) / 6.0
     sum_k3 = sum_k * sum_k
-    s1_taylor = sum_k - r * sum_k2 + 0.5 * (r * r) * (sum_k3 + sum_k2)
-    s1 = np.where(small_r, s1_taylor, s1_geom)
+    sum_k4 = nm1 * n_periods * (2.0 * n_periods - 1.0) * (3.0 * n_periods * n_periods - 3.0 * n_periods - 1.0) / 30.0
+    s1_taylor = (
+        sum_k
+        - r * sum_k2
+        + 0.5 * (r * r) * (sum_k3 + sum_k2)
+        - (r * r * r / 6.0) * (sum_k4 + 3.0 * sum_k3 + 2.0 * sum_k2)
+    )
+    s1 = np.where(small_nr, s1_taylor, s1_geom)
 
     coupon_pv = periodic_coupon * a_w * s0
     principal_pv = face * a_final
@@ -305,7 +310,7 @@ def price_bond_terms(terms: BondTerms, spread_bps: float) -> PricedBatch:
             fix="Only non-callable fixed-rate non-distressed bullet bonds are supported.",
             context={"bond_id": terms.bond_id},
         )
-    if isinstance(spread_bps, bool) or not isinstance(spread_bps, (int, float)) or not math.isfinite(float(spread_bps)):
+    if not is_real_number(spread_bps) or not math.isfinite(float(spread_bps)):
         raise SchemaValidationError(
             what=f"Non-finite or invalid spread_bps={spread_bps!r} for '{terms.bond_id}'.",
             fix="Provide a finite numeric credit+illiquidity spread in basis points.",
@@ -327,7 +332,7 @@ def price_spread_intervals(
     alpha: float,
 ) -> list[PriceInterval]:
     """Map calibrated spread intervals (bps) to price intervals, enforcing price_lower <= price_estimate <= price_upper."""
-    if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) or not math.isfinite(float(alpha)) or not (0.0 < float(alpha) < 1.0):
+    if not is_real_number(alpha) or not math.isfinite(float(alpha)) or not (0.0 < float(alpha) < 1.0):
         raise SchemaValidationError(
             what=f"Invalid alpha={alpha!r}; must be finite and in (0, 1).",
             fix="Provide alpha strictly between 0 and 1 (e.g., 0.10).",
@@ -361,7 +366,6 @@ def price_spread_intervals(
     spread_est = np.array([s.spread_estimate_bps for s in spread_intervals], dtype=np.float64)
     spread_high = np.array([s.spread_upper_bps for s in spread_intervals], dtype=np.float64)
 
-    # Higher spread => higher yield => lower price (inverse monotone mapping).
     y_for_price_low = benchmark_yield + spread_high / BPS_PER_UNIT
     y_for_price_est = benchmark_yield + spread_est / BPS_PER_UNIT
     y_for_price_high = benchmark_yield + spread_low / BPS_PER_UNIT
