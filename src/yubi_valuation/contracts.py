@@ -67,7 +67,8 @@ def has_control_chars(text: str) -> bool:
 
 def sanitize_csv_cell(value: str) -> str:
     """Neutralize spreadsheet formula prefixes when emitting CSV cells."""
-    if value and value[0] in ("=", "+", "-", "@", "\t", "\r"):
+    stripped = value.lstrip()
+    if (value and value[0] in ("=", "+", "-", "@", "\t", "\r")) or (stripped and stripped[0] in ("=", "+", "-", "@")):
         return "'" + value
     return value
 

@@ -187,3 +187,169 @@ def test_security_and_conformal_regressions(tmp_path: Path) -> None:
         pickle.dump(_Evil(), handle)
     with pytest.raises(ValuationError, match="Blocked disallowed pickle global"):
         load_bundle(evil_path)
+
+    # Unpickled ModelBundle invariant checks: reject sub-component alpha mismatch or unfitted model
+    from yubi_valuation import __anchor_version__, __schema_version__, __version__
+    from yubi_valuation.conformal import GlobalCQRCalibrator as _GCQR, ModelBundle, save_bundle
+    from yubi_valuation.data import generate_benchmark_dataset, load_macro_anchors, extract_features
+    from yubi_valuation.model import MatrixPricingBaseline, QuantileSpreadModel
+
+    root = Path(__file__).resolve().parents[1]
+    anchors = load_macro_anchors(root)
+    ds = generate_benchmark_dataset(anchors=anchors, seed=42, n_total=400)
+    tr_idx = [i for i, s in enumerate(ds.splits) if s == "train"]
+    ca_idx = [i for i, s in enumerate(ds.splits) if s == "calib"]
+    tr_bonds = [ds.bonds[i] for i in tr_idx]
+    ca_bonds = [ds.bonds[i] for i in ca_idx]
+    tr_feats = extract_features(tr_bonds)
+    ca_feats = extract_features(ca_bonds)
+    qm = QuantileSpreadModel(alpha=0.20, seed=42).fit(tr_feats, ds.true_spread_bps[tr_idx])
+    ca_preds = qm.predict(ca_feats)
+    m_cal = MondrianCQRCalibrator(alpha=0.10, min_bucket_size=10).fit(
+        ca_preds, ds.true_spread_bps[ca_idx], ca_feats.mondrian_buckets
+    )
+    g_cal = _GCQR(alpha=0.10).fit(ca_preds, ds.true_spread_bps[ca_idx])
+    mb = MatrixPricingBaseline().fit(tr_bonds, ds.true_spread_bps[tr_idx])
+
+    tampered = ModelBundle(
+        quantile_model=qm,  # alpha=0.20 vs bundle alpha=0.10
+        mondrian_calibrator=m_cal,
+        global_calibrator=g_cal,
+        matrix_baseline=mb,
+        version=__version__,
+        schema_version=__schema_version__,
+        anchor_version=__anchor_version__,
+        seed=42,
+        alpha=0.10,
+        min_bucket_size=10,
+    )
+    tampered_path = save_bundle(tampered, tmp_path / "tampered_alpha.joblib")
+    with pytest.raises(ValuationError, match="alpha mismatch|invariant"):
+        load_bundle(tampered_path)
+
+    # Object-dtype NumpyArrayWrapper RCE bypass (joblib internal pickle.load) must be blocked
+    import collections
+    import io
+    import joblib
+    from joblib.numpy_pickle import NumpyArrayWrapper
+
+    obj_arr_path = tmp_path / "evil_obj_array.joblib"
+    joblib.dump(np.array([collections.OrderedDict([("pwn", 1)])], dtype=object), obj_arr_path, compress=0)
+    with pytest.raises(ValuationError, match="object-dtype|Disallowed"):
+        load_bundle(obj_arr_path)
+
+    # Oversized NumpyArrayWrapper shape OOM DoS must be blocked before numpy allocation
+    oom_path = tmp_path / "evil_oom.joblib"
+    buf = io.BytesIO()
+    wrapper = NumpyArrayWrapper(np.ndarray, (10**12,), "C", np.dtype("float64"))
+    with oom_path.open("wb") as handle:
+        pickle.dump(wrapper, handle)
+    with pytest.raises(ValuationError, match="exceeds|size"):
+        load_bundle(oom_path)
+
+    # Direct np.ndarray invocation via pickle REDUCE bypasses NumpyArrayWrapper and must be blocked
+    class _DirectNdarrayReduce:
+        def __reduce__(self):
+            return (np.ndarray, ((2,), np.dtype("O")))
+
+    direct_nd_path = tmp_path / "evil_direct_ndarray.joblib"
+    with direct_nd_path.open("wb") as handle:
+        pickle.dump(_DirectNdarrayReduce(), handle)
+    with pytest.raises(ValuationError, match="Blocked direct ndarray"):
+        load_bundle(direct_nd_path)
+
+    # Crafted cyclic TreePredictor nodes array must fail _validate_loaded_bundle before predict()
+    from sklearn.ensemble._hist_gradient_boosting.predictor import PREDICTOR_RECORD_DTYPE, TreePredictor
+
+    bad_nodes = np.zeros(2, dtype=PREDICTOR_RECORD_DTYPE)
+    bad_nodes[0]["is_leaf"] = 0
+    bad_nodes[0]["feature_idx"] = 0
+    bad_nodes[0]["left"] = 0  # cyclic self-loop
+    bad_nodes[0]["right"] = 1
+    bad_nodes[1]["is_leaf"] = 1
+    bad_qm = QuantileSpreadModel(alpha=0.10, seed=42).fit(tr_feats, ds.true_spread_bps[tr_idx])
+    ca_preds_valid = bad_qm.predict(ca_feats)
+    bad_qm.model_low._predictors = [[TreePredictor(bad_nodes, np.zeros((0, 8), dtype=np.uint32), np.zeros((0, 8), dtype=np.uint32))]]
+    bad_m_cal = MondrianCQRCalibrator(alpha=0.10, min_bucket_size=10).fit(
+        ca_preds_valid, ds.true_spread_bps[ca_idx], ca_feats.mondrian_buckets
+    )
+    bad_g_cal = _GCQR(alpha=0.10).fit(ca_preds_valid, ds.true_spread_bps[ca_idx])
+    cyclic_bundle = ModelBundle(
+        quantile_model=bad_qm,
+        mondrian_calibrator=bad_m_cal,
+        global_calibrator=bad_g_cal,
+        matrix_baseline=mb,
+        version=__version__,
+        schema_version=__schema_version__,
+        anchor_version=__anchor_version__,
+        seed=42,
+        alpha=0.10,
+        min_bucket_size=10,
+    )
+    cyclic_path = save_bundle(cyclic_bundle, tmp_path / "evil_cyclic_tree.joblib")
+    with pytest.raises(ValuationError, match="TreePredictor|cyclic|bounds"):
+        load_bundle(cyclic_path)
+
+    # Pickle INST/OBJ opcodes must not bypass direct ndarray / RNG guards
+    inst_payload = b"(I5\ncnumpy\ndtype\n(S'O'\ntRinumpy\nndarray\n."
+    inst_path = tmp_path / "evil_inst.joblib"
+    inst_path.write_bytes(inst_payload)
+    with pytest.raises(ValuationError, match="Blocked"):
+        load_bundle(inst_path)
+
+    # Crafted TreePredictor categorical bitset node while _bin_mapper has no categorical bins must fail
+    cat_nodes_2 = np.zeros(2, dtype=PREDICTOR_RECORD_DTYPE)
+    cat_nodes_2[0]["is_leaf"] = 0
+    cat_nodes_2[0]["feature_idx"] = 0
+    cat_nodes_2[0]["is_categorical"] = 1
+    cat_nodes_2[0]["bitset_idx"] = 0
+    cat_nodes_2[0]["left"] = 1
+    cat_nodes_2[0]["right"] = 1
+    cat_nodes_2[1]["is_leaf"] = 1
+    bad_cat_qm = QuantileSpreadModel(alpha=0.10, seed=42).fit(tr_feats, ds.true_spread_bps[tr_idx])
+    bad_cat_qm.model_low._predictors = [[TreePredictor(cat_nodes_2, np.zeros((1, 8), dtype=np.uint32), np.zeros((1, 8), dtype=np.uint32))]]
+    cat_bundle = ModelBundle(
+        quantile_model=bad_cat_qm,
+        mondrian_calibrator=bad_m_cal,
+        global_calibrator=bad_g_cal,
+        matrix_baseline=mb,
+        version=__version__,
+        schema_version=__schema_version__,
+        anchor_version=__anchor_version__,
+        seed=42,
+        alpha=0.10,
+        min_bucket_size=10,
+    )
+    cat_path = save_bundle(cat_bundle, tmp_path / "evil_cat_oob.joblib")
+    with pytest.raises(ValuationError, match="categorical|TreePredictor"):
+        load_bundle(cat_path)
+
+    # A1: Direct SeedSequence/PCG64 REDUCE calls must be blocked (prevents quadratic big-int CPU DoS)
+    class _EvilSeedSeqReduce:
+        def __reduce__(self):
+            return (np.random.SeedSequence, (42,))
+
+    ss_path = tmp_path / "evil_seedseq.joblib"
+    with ss_path.open("wb") as handle:
+        pickle.dump(_EvilSeedSeqReduce(), handle)
+    with pytest.raises(ValuationError, match="Blocked"):
+        load_bundle(ss_path)
+
+    # A5: Non-float64 baseline prediction dtype must be rejected
+    f16_qm = QuantileSpreadModel(alpha=0.10, seed=42).fit(tr_feats, ds.true_spread_bps[tr_idx])
+    f16_qm.model_low._baseline_prediction = np.array([[100.0]], dtype=np.float16)
+    f16_bundle = ModelBundle(
+        quantile_model=f16_qm,
+        mondrian_calibrator=bad_m_cal,
+        global_calibrator=bad_g_cal,
+        matrix_baseline=mb,
+        version=__version__,
+        schema_version=__schema_version__,
+        anchor_version=__anchor_version__,
+        seed=42,
+        alpha=0.10,
+        min_bucket_size=10,
+    )
+    f16_path = save_bundle(f16_bundle, tmp_path / "evil_float16_baseline.joblib")
+    with pytest.raises(ValuationError, match="fitted state|schema"):
+        load_bundle(f16_path)

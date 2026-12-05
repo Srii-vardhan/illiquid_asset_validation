@@ -22,15 +22,17 @@ def test_anchors_present_and_valid() -> None:
         assert not first_line.startswith("#")
 
 
-def test_cli_run_creates_summary_and_emits_json(tmp_path: Path, capsys) -> None:
+def test_cli_run_creates_summary_and_bundle(tmp_path: Path, capsys) -> None:
     rc = main(["run", "--output-dir", str(tmp_path)])
     assert rc == 0
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert payload["status"] == "ok"
+    assert payload["command"] == "run"
     assert payload["version"] == __version__
-    assert payload["implemented"] is False
+    assert "ablation" in payload
     assert (tmp_path / "run_summary.json").is_file()
+    assert (tmp_path / "model_bundle.joblib").is_file()
 
 
 def test_cli_evaluate_missing_csv_exits_2_exact_code(capsys) -> None:
@@ -42,15 +44,15 @@ def test_cli_evaluate_missing_csv_exits_2_exact_code(capsys) -> None:
     assert err["code"] == "ERR_EVAL_CSV_SCHEMA"
 
 
-def test_cli_evaluate_nonempty_csv_fails_closed_in_hour1(tmp_path: Path, capsys) -> None:
+def test_cli_evaluate_invalid_schema_exits_2(tmp_path: Path, capsys) -> None:
     dummy = tmp_path / "dummy.csv"
     dummy.write_text("col1\nval1\n", encoding="utf-8")
-    rc = main(["evaluate", "--eval-csv", str(dummy)])
-    assert rc == 1
+    rc = main(["evaluate", "--eval-csv", str(dummy), "--output-dir", str(tmp_path)])
+    assert rc == 2
     captured = capsys.readouterr()
     assert captured.out == ""
     err = json.loads(captured.err)
-    assert err["code"] == "ERR_RUNTIME"
+    assert err["code"] == "ERR_EVAL_CSV_SCHEMA"
 
 
 def test_cli_debug_before_subcommand_preserves_trace(capsys) -> None:
@@ -83,3 +85,10 @@ def test_matplotlib_headless_agg_backend() -> None:
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+def test_submission_word_count_under_800() -> None:
+    root = Path(__file__).resolve().parents[1]
+    sub = (root / "SUBMISSION.md").read_text(encoding="utf-8")
+    word_count = len(sub.split())
+    assert 200 <= word_count <= 800, f"SUBMISSION.md word count {word_count} exceeds 800-word limit"

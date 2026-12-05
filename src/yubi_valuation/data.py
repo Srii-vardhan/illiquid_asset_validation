@@ -5,6 +5,8 @@ from __future__ import annotations
 import csv
 import json
 import math
+import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
@@ -449,31 +451,56 @@ def load_eval_csv(
     max_file_bytes: int = MAX_EVAL_FILE_BYTES,
 ) -> list[BondTerms]:
     """Load and strictly validate an external evaluation CSV via true streaming csv.reader."""
+    if "\x00" in str(csv_path):
+        raise SchemaValidationError(
+            what="NUL byte detected in --eval-csv path.",
+            fix="Provide a clean CSV file path without control characters.",
+        )
+    if csv_path.is_symlink():
+        raise SchemaValidationError(
+            what=f"Refusing to read evaluation CSV from symlink: {csv_path}",
+            fix="Provide a regular CSV file path via --eval-csv <path>.",
+            context={"eval_csv": str(csv_path)},
+        )
     if not csv_path.exists() or not csv_path.is_file():
         raise SchemaValidationError(
             what=f"Evaluation CSV not found: {csv_path}",
             fix="Provide a valid CSV path via --eval-csv <path>.",
             context={"eval_csv": str(csv_path)},
         )
-    fsize = csv_path.stat().st_size
-    if fsize == 0:
+    try:
+        fd = os.open(csv_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as exc:
         raise SchemaValidationError(
-            what=f"Evaluation CSV is empty (0 bytes): {csv_path}",
-            fix="Provide a non-empty CSV with the required schema header and >= 1 row.",
+            what=f"Cannot open evaluation CSV {csv_path}: {exc}",
+            fix="Check file permissions and ensure --eval-csv points to a readable regular file.",
             context={"eval_csv": str(csv_path)},
-        )
-    if fsize > max_file_bytes:
-        raise SchemaValidationError(
-            what=f"Evaluation CSV exceeds maximum allowed size ({max_file_bytes} bytes).",
-            fix=f"Split the evaluation CSV into files <= {max_file_bytes // (1024 * 1024)} MB.",
-            context={"file_bytes": fsize, "max_file_bytes": max_file_bytes},
-        )
+        ) from exc
 
     bonds: list[BondTerms] = []
     seen_bond_ids: set[str] = set()
 
     try:
-        with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
+        with os.fdopen(fd, "r", encoding="utf-8-sig", newline="") as handle:
+            st = os.fstat(handle.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                raise SchemaValidationError(
+                    what=f"Evaluation CSV must be a regular file: {csv_path}",
+                    fix="Provide a regular UTF-8 CSV file via --eval-csv <path>.",
+                    context={"eval_csv": str(csv_path)},
+                )
+            if st.st_size == 0:
+                raise SchemaValidationError(
+                    what=f"Evaluation CSV is empty (0 bytes): {csv_path}",
+                    fix="Provide a non-empty CSV with the required schema header and >= 1 row.",
+                    context={"eval_csv": str(csv_path)},
+                )
+            if st.st_size > max_file_bytes:
+                raise SchemaValidationError(
+                    what=f"Evaluation CSV exceeds maximum allowed size ({max_file_bytes} bytes).",
+                    fix=f"Split the evaluation CSV into files <= {max_file_bytes // (1024 * 1024)} MB.",
+                    context={"file_bytes": st.st_size, "max_file_bytes": max_file_bytes},
+                )
             reader = csv.reader(handle)
             raw_header = next(reader, None)
             if not raw_header:
@@ -622,6 +649,12 @@ def load_eval_csv(
         raise SchemaValidationError(
             what=f"Malformed CSV or NUL byte in {csv_path}: {exc}",
             fix="Remove NUL bytes and verify standard comma-separated UTF-8 CSV formatting.",
+            context={"eval_csv": str(csv_path)},
+        ) from exc
+    except OSError as exc:
+        raise SchemaValidationError(
+            what=f"I/O failure reading evaluation CSV {csv_path}: {exc}",
+            fix="Verify file permissions and retry.",
             context={"eval_csv": str(csv_path)},
         ) from exc
 

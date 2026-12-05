@@ -49,7 +49,7 @@ def _coerce_1d_float(name: str, values: Sequence[float] | np.ndarray) -> np.ndar
             context={"field": name},
         ) from exc
 
-    if raw.dtype == np.bool_ or not np.issubdtype(raw.dtype, np.number):
+    if raw.dtype == np.bool_ or not (np.issubdtype(raw.dtype, np.floating) or np.issubdtype(raw.dtype, np.integer)):
         raise SchemaValidationError(
             what=f"Invalid non-numeric dtype '{raw.dtype}' for '{name}' (booleans/strings/objects rejected).",
             fix=f"Provide real numeric values for '{name}'.",

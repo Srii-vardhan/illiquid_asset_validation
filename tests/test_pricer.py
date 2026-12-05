@@ -203,6 +203,8 @@ def test_fail_closed_unsupported_and_chaos_domain_inputs() -> None:
     with pytest.raises(SchemaValidationError):
         price_bullet_bonds_batch(["bad"], [5.0], [0.05])  # string array
     with pytest.raises(SchemaValidationError):
+        price_bullet_bonds_batch([0.05 + 5.0j], [5.0], [0.05])  # complex array (A3)
+    with pytest.raises(SchemaValidationError):
         price_bullet_bonds_batch([0.05], [100.0], [0.05], frequency=1_000_000)  # OOM guard
     with pytest.raises(SchemaValidationError):
         price_bullet_bonds_batch([0.05], [5.0], [0.05], frequency=[2.5])  # float freq

@@ -10,5 +10,6 @@ build/
 # Outputs & local scratch
 out/
 .gstack/
+audit/
 *.joblib
 *.png

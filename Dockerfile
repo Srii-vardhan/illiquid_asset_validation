@@ -11,7 +11,8 @@ WORKDIR /app
 RUN useradd --create-home --shell /bin/bash appuser \
     && mkdir -p /out /tmp/matplotlib \
     && chown -R appuser:appuser /out /tmp/matplotlib \
-    && chmod 0755 /out /tmp/matplotlib
+    && chmod 0755 /out \
+    && chmod 1777 /tmp/matplotlib
 
 # Install strictly hash-pinned dependencies (including setuptools for --no-build-isolation)
 COPY requirements.txt /app/requirements.txt
