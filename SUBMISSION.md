@@ -1,10 +1,10 @@
 # SUBMISSION.md — Problem 2: Illiquid Asset Valuation & Uncertainty Calibration
 
 **Submission Header:** Problem 2 – Illiquid Asset Valuation & Uncertainty Calibration
-**Candidate Name:** [Fill In Before Submission]
-**Institution & Roll Identifier:** [College Name | Roll Number]
-**GitHub Repository Link:** [Repository URL]
-**Target Commit Hash:** [Run `git rev-parse HEAD` Before Submission]
+**Candidate Name:** Srivardhan S T
+**Institution & Roll Identifier:** Madras Institute of Technology | 2023503037
+**GitHub Repository Link:** https://github.com/Srii-vardhan/illiquid_asset_validation
+**Target Commit Hash:** fb9fca4cb5da2588b907291a5b78512eca277a69
 
 ## 1. Problem Definition
 Illiquid corporate bonds trade infrequently with sparse, stale quotes, making point-only matrix pricing misleading when liquidity dries up. We build a deterministic engine valuing **non-callable fixed-rate bullet corporate bonds** that outputs calibrated clean-price intervals (`price_lower <= price_estimate <= price_upper`) targeting `90%` (`1 - alpha`) coverage across liquid and illiquid regimes.
