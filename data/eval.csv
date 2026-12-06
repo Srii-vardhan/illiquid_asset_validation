@@ -1,0 +1,9 @@
+bond_id,coupon_rate,maturity_years,rating,sector,days_since_last_trade,issue_size_mm,bid_ask_proxy,benchmark_yield,coupon_type,is_callable,is_distressed
+BOND_IG_LIQ_01,0.0525,5.0,AA,technology,1.0,1500.0,6.5,0.0491,fixed,false,false
+BOND_IG_LIQ_02,0.0560,10.0,A-,financials,2.0,1200.0,9.0,0.0507,fixed,false,false
+BOND_IG_ILLIQ_01,0.0610,7.0,BBB,utilities,22.0,220.0,32.0,0.0497,fixed,false,false
+BOND_IG_ILLIQ_02,0.0645,15.0,BBB-,industrials,34.0,180.0,41.0,0.0516,fixed,false,false
+BOND_HY_LIQ_01,0.0775,5.0,BB+,telecom,2.5,850.0,24.0,0.0491,fixed,false,false
+BOND_HY_LIQ_02,0.0825,4.0,BB,consumer,3.0,700.0,29.0,0.0489,fixed,false,false
+BOND_HY_ILLIQ_01,0.0950,6.0,B+,energy,28.0,150.0,68.0,0.0494,fixed,false,false
+BOND_HY_ILLIQ_02,0.1025,8.0,B,healthcare,45.0,115.0,85.0,0.0501,fixed,false,false
